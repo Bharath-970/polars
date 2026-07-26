@@ -548,13 +548,6 @@ pub trait AsofJoinBy: IntoDf {
         let right_asof = right_key.to_physical_repr();
         let right_asof_name = right_asof.name();
         let left_asof_name = left_asof.name();
-        _check_asof_columns(
-            &left_asof,
-            &right_asof,
-            tolerance.is_some(),
-            check_sortedness,
-            !(left_by.is_empty() && right_by.is_empty()),
-        )?;
 
         let mut left_by = self_df.select(left_by)?;
         let mut right_by = other_df.select(right_by)?;
@@ -566,6 +559,14 @@ pub trait AsofJoinBy: IntoDf {
             *l = l.to_physical_repr();
             *r = r.to_physical_repr();
         }
+
+        _check_asof_columns(
+            &left_asof,
+            &right_asof,
+            tolerance.is_some(),
+            check_sortedness,
+            Some((&left_by, &right_by)),
+        )?;
 
         let right_join_tuples = dispatch_join_type(
             &left_asof,

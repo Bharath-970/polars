@@ -1402,18 +1402,43 @@ def test_join_asof_not_sorted() -> None:
     ):
         df.join_asof(df, on="b")
 
-    # When 'by' is provided, we do not check sortedness, but a warning is received
-    with pytest.warns(
-        UserWarning,
-        match="Sortedness of columns cannot be checked when 'by' groups provided",
+    # When 'by' is provided, sortedness is checked within each group: group
+    # a=1 has b=[2, 1, 3], which is not sorted, so this should also raise.
+    with pytest.raises(
+        InvalidOperationError,
+        match="argument in operation 'asof_join' is not sorted, please sort the 'expr/series/column' first",
     ):
         df.join_asof(df, on="b", by="a")
 
-    # When sortedness is False, we should get no warning
+    # When sortedness is False, we should get no warning or error
     with warnings.catch_warnings(record=True) as w:
         df.join_asof(df, on="b", check_sortedness=False)
         df.join_asof(df, on="b", by="a", check_sortedness=False)
         assert len(w) == 0  # no warnings caught
+
+
+def test_join_asof_sorted_within_by_groups_26415() -> None:
+    # https://github.com/pola-rs/polars/issues/26415
+    # Each 'a' group's 'b' values are individually sorted ([1, 2, 3] for both
+    # a=1 and a=2), even though 'b' is not sorted globally (the groups are
+    # interleaved) -- this must be accepted without warning or error.
+    df = pl.DataFrame({"a": [1, 2, 1, 2, 1, 2], "b": [1, 1, 2, 2, 3, 3]})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = df.join_asof(df, on="b", by="a")
+    assert_frame_equal(result, df)
+
+    # But if any individual group is not sorted, it must still raise -- even
+    # if the 'on' column happens to be sorted globally.
+    df_bad_group = pl.DataFrame({"a": [1, 1, 2, 2], "b": [1, 2, 3, 4]})
+    with pytest.raises(
+        InvalidOperationError,
+        match="argument in operation 'asof_join' is not sorted, please sort the 'expr/series/column' first",
+    ):
+        # group a=2 (rows with b=[3, 4]) is sorted, but let's break group a=1
+        pl.DataFrame({"a": [1, 1, 2, 2], "b": [2, 1, 3, 4]}).join_asof(
+            df_bad_group, on="b", by="a"
+        )
 
 
 @pytest.mark.parametrize("swap", [False, True])
@@ -1715,9 +1740,6 @@ def test_join_asof_nans(strategy: AsofJoinStrategy) -> None:
     assert_frame_equal(actual, expected)
 
 
-@pytest.mark.filterwarnings(
-    "ignore:Sortedness of columns cannot be checked when 'by' groups provided"
-)
 @pytest.mark.parametrize("strategy", ["backward", "forward", "nearest"])
 @pytest.mark.parametrize("allow_exact_matches", [False, True])
 @given(

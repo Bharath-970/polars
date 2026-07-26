@@ -725,7 +725,7 @@ fn join_asof_ungrouped(
         right_key,
         options.tolerance.is_some(),
         false, // Sortedness is already checked
-        false,
+        None,
     )?;
 
     let take_idx = _join_asof_dispatch(

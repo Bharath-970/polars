@@ -223,7 +223,7 @@ pub fn _check_asof_columns(
     b: &Series,
     has_tolerance: bool,
     check_sortedness: bool,
-    by_groups_present: bool,
+    by: Option<(&DataFrame, &DataFrame)>,
 ) -> PolarsResult<()> {
     let dtype_a = a.dtype();
     let dtype_b = b.dtype();
@@ -246,12 +246,40 @@ pub fn _check_asof_columns(
         a.dtype(), b.dtype()
     );
     if check_sortedness {
-        if by_groups_present {
-            polars_warn!("Sortedness of columns cannot be checked when 'by' groups provided");
-        } else {
-            a.ensure_sorted_arg("asof_join")?;
-            b.ensure_sorted_arg("asof_join")?;
+        match by {
+            Some((left_by, right_by)) if left_by.width() > 0 || right_by.width() > 0 => {
+                _ensure_sorted_within_groups(a, left_by)?;
+                _ensure_sorted_within_groups(b, right_by)?;
+            },
+            _ => {
+                a.ensure_sorted_arg("asof_join")?;
+                b.ensure_sorted_arg("asof_join")?;
+            },
         }
+    }
+    Ok(())
+}
+
+/// Check that `s` is sorted within each group defined by the columns of `by`.
+fn _ensure_sorted_within_groups(s: &Series, by: &DataFrame) -> PolarsResult<()> {
+    let group_by = by.group_by_with_series(by.columns().to_vec(), true, false)?;
+    let groups = group_by.get_groups();
+
+    match groups.as_ref() {
+        GroupsType::Idx(idx) => {
+            for (_, group_idxs) in idx.iter() {
+                let group_idxs = IdxCa::from_vec(PlSmallStr::EMPTY, group_idxs.clone().into());
+                // SAFETY: group indices are valid indices into `s`.
+                let group_s = unsafe { s.take_unchecked(&group_idxs) };
+                group_s.ensure_sorted_arg("asof_join")?;
+            }
+        },
+        GroupsType::Slice { groups, .. } => {
+            for &[start, len] in groups {
+                let group_s = s.slice(start as i64, len as usize);
+                group_s.ensure_sorted_arg("asof_join")?;
+            }
+        },
     }
     Ok(())
 }
@@ -292,7 +320,7 @@ pub trait AsofJoin: IntoDf {
             right_key,
             tolerance.is_some(),
             check_sortedness,
-            false,
+            None,
         )?;
         let left_key = left_key.to_physical_repr();
         let right_key = right_key.to_physical_repr();
